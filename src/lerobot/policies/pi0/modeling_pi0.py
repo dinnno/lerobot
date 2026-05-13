@@ -444,7 +444,29 @@ class PaliGemmaWithExpertModel(
         if image.dtype != torch.float32:
             image = image.to(torch.float32)
         image_outputs = self.paligemma.model.get_image_features(image)
-        features = image_outputs.pooler_output * self.paligemma.config.text_config.hidden_size**0.5
+        # PR-G rev5 (Codex round 4 High): transformers PaliGemmaModel
+        # .get_image_features() return type has shifted across versions.
+        # - Current transformers (>=4.45): plain Tensor (already projected
+        #   to D_lang by multi_modal_projector internally).
+        # - Some legacy versions: ModelOutput with .pooler_output.
+        # - Other variants: ModelOutput with only .last_hidden_state.
+        # The previous unconditional .pooler_output access raised
+        # AttributeError on every M1-M4 (and M5) prefix-path forward —
+        # not just the slow_path/vlm_feature_extractor path patched in
+        # rev4. Compat layer below covers all three return shapes.
+        if isinstance(image_outputs, torch.Tensor):
+            image_features = image_outputs
+        elif hasattr(image_outputs, "pooler_output") and image_outputs.pooler_output is not None:
+            image_features = image_outputs.pooler_output
+        elif hasattr(image_outputs, "last_hidden_state"):
+            image_features = image_outputs.last_hidden_state
+        else:
+            raise TypeError(
+                f"paligemma.model.get_image_features returned unexpected type "
+                f"{type(image_outputs).__name__}; expected Tensor or ModelOutput "
+                f"with pooler_output / last_hidden_state. transformers version drift."
+            )
+        features = image_features * self.paligemma.config.text_config.hidden_size**0.5
         if features.dtype != out_dtype:
             features = features.to(out_dtype)
         return features

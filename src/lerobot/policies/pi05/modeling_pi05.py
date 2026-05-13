@@ -441,7 +441,24 @@ class PaliGemmaWithExpertModel(
         if image.dtype != torch.float32:
             image = image.to(torch.float32)
         image_outputs = self.paligemma.model.get_image_features(image)
-        features = image_outputs.pooler_output * self.paligemma.config.text_config.hidden_size**0.5
+        # PR-G rev5 (Codex round 4 High): same compatibility layer as PI0
+        # (modeling_pi0.py:embed_image). transformers get_image_features
+        # return type varies by version; the prior unconditional
+        # .pooler_output access raised AttributeError on every prefix-path
+        # forward under current transformers.
+        if isinstance(image_outputs, torch.Tensor):
+            image_features = image_outputs
+        elif hasattr(image_outputs, "pooler_output") and image_outputs.pooler_output is not None:
+            image_features = image_outputs.pooler_output
+        elif hasattr(image_outputs, "last_hidden_state"):
+            image_features = image_outputs.last_hidden_state
+        else:
+            raise TypeError(
+                f"paligemma.model.get_image_features returned unexpected type "
+                f"{type(image_outputs).__name__}; expected Tensor or ModelOutput "
+                f"with pooler_output / last_hidden_state. transformers version drift."
+            )
+        features = image_features * self.paligemma.config.text_config.hidden_size**0.5
         if features.dtype != out_dtype:
             features = features.to(out_dtype)
         return features
